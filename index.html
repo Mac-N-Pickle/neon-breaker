@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Neon Breaker</title>
+<!-- iOS "Add to Home Screen" full-screen app feel -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Neon Breaker">
+<meta name="theme-color" content="#06060f">
+<style>
+  :root {
+    --bg: #0a0a18;
+    --grid: #1b1b3a;
+    --cyan: #00f0ff;
+    --pink: #ff2e88;
+    --yellow: #ffe600;
+    --text: #e8e8ff;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: radial-gradient(circle at 50% 30%, #15153a 0%, #06060f 70%);
+    color: var(--text);
+    font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    /* respect iPhone notch / home-bar safe areas */
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  #wrap {
+    position: relative;
+    width: 640px;
+    /* never exceed the screen in either dimension; stays square */
+    max-width: min(96vw, 96vh);
+  }
+  canvas {
+    width: 100%;
+    display: block;
+    background: #06060f;
+    border: 2px solid var(--cyan);
+    border-radius: 10px;
+    box-shadow: 0 0 24px rgba(0,240,255,0.35), inset 0 0 40px rgba(0,240,255,0.06);
+    touch-action: none;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+    border-radius: 10px;
+    background: rgba(6,6,15,0.82);
+    backdrop-filter: blur(2px);
+  }
+  .hidden { display: none; }
+  h1 {
+    font-size: clamp(34px, 9vw, 60px);
+    letter-spacing: 4px;
+    color: var(--cyan);
+    text-shadow: 0 0 12px var(--cyan), 0 0 28px rgba(0,240,255,0.5);
+    margin-bottom: 6px;
+  }
+  h1 .b { color: var(--pink); text-shadow: 0 0 12px var(--pink), 0 0 28px rgba(255,46,136,0.5); }
+  p.sub { color: #9aa0d6; margin-bottom: 22px; font-size: 15px; line-height: 1.6; }
+  p.tilt-note { color: #5f6aa8; font-size: 13px; margin-top: -10px; margin-bottom: 22px; max-width: 320px; }
+  .big { font-size: clamp(26px, 7vw, 44px); color: var(--yellow); text-shadow: 0 0 12px var(--yellow); margin-bottom: 10px; }
+  button {
+    font: inherit;
+    font-size: 18px;
+    letter-spacing: 2px;
+    color: #06060f;
+    background: var(--cyan);
+    border: none;
+    padding: 12px 30px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-weight: bold;
+    box-shadow: 0 0 18px rgba(0,240,255,0.6);
+    transition: transform .08s ease, box-shadow .2s ease;
+  }
+  button:hover { transform: translateY(-2px); box-shadow: 0 0 26px rgba(0,240,255,0.9); }
+  button:active { transform: translateY(0); }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="640" height="640"></canvas>
+
+  <div id="startScreen" class="overlay">
+    <h1>NEON <span class="b">BREAKER</span></h1>
+    <p class="sub">
+      <span id="ctrlDesktop">Move the paddle &mdash; <b>mouse</b> or <b>&larr; &rarr;</b> keys.<br></span>
+      <span id="ctrlMobile" class="hidden"><b>Tilt your phone</b> to steer &mdash; or drag your thumb.<br></span>
+      Clear every brick. Don't let the ball drop.<br>
+      Each level gets faster.
+    </p>
+    <p class="sub tilt-note hidden" id="tiltNote">Tap START to allow motion &mdash; then hold your phone how you like and it calibrates from there.</p>
+    <button id="startBtn">START</button>
+  </div>
+
+  <div id="endScreen" class="overlay hidden">
+    <div id="endTitle" class="big">GAME OVER</div>
+    <p class="sub" id="endStats">Score: 0</p>
+    <button id="againBtn">PLAY AGAIN</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const startScreen = document.getElementById("startScreen");
+  const endScreen   = document.getElementById("endScreen");
+  const endTitle    = document.getElementById("endTitle");
+  const endStats    = document.getElementById("endStats");
+
+  const COLORS = ["#ff2e88", "#ff8a3d", "#ffe600", "#3dff8a", "#00f0ff", "#a14dff"];
+
+  // ---- Tunables ----  (twist these to change the feel)
+  const TILT = {
+    SENSITIVITY: 0.9,   // paddle px moved per degree of tilt, per frame. Higher = twitchier.
+    DEADZONE: 2,        // degrees of tilt ignored near center, so a resting hand doesn't drift.
+    MAX_ANGLE: 28,      // tilt past this many degrees doesn't move the paddle any faster.
+    SMOOTH: 0.25        // 0..1 — how fast steering reacts. Lower = smoother/laggier, higher = snappier.
+  };
+
+  // ---- Game state ----
+  let state = "start"; // start | playing | over
+  let score, lives, level;
+  let paddle, ball, bricks, particles;
+  let keys = { left: false, right: false };
+
+  // tilt steering state
+  let tilt = { active: false, raw: 0, baseline: null, vel: 0 };
+  const isTouch = ("ontouchstart" in window) || navigator.maxTouchPoints > 0;
+
+  function makeBricks(lvl) {
+    const rows = Math.min(4 + lvl, 8);
+    const cols = 9;
+    const pad = 6;
+    const offTop = 60;
+    const offSide = 30;
+    const bw = (W - offSide * 2 - pad * (cols - 1)) / cols;
+    const bh = 24;
+    const arr = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        arr.push({
+          x: offSide + c * (bw + pad),
+          y: offTop + r * (bh + pad),
+          w: bw, h: bh,
+          color: COLORS[r % COLORS.length],
+          alive: true
+        });
+      }
+    }
+    return arr;
+  }
+
+  function resetBallAndPaddle() {
+    paddle = { w: 110, h: 14, x: W / 2 - 55, y: H - 40, speed: 8 };
+    const baseSpeed = 4 + level * 0.7;
+    const angle = (-Math.PI / 4) - Math.random() * (Math.PI / 2) * 0; // launch up
+    ball = {
+      x: W / 2,
+      y: H - 60,
+      r: 8,
+      vx: baseSpeed * (Math.random() < 0.5 ? -1 : 1) * 0.7,
+      vy: -baseSpeed
+    };
+    if (typeof calibrateTilt === "function") calibrateTilt(); // re-zero tilt on each new ball
+  }
+
+  function startGame() {
+    score = 0;
+    lives = 3;
+    level = 1;
+    particles = [];
+    bricks = makeBricks(level);
+    resetBallAndPaddle();
+    state = "playing";
+    startScreen.classList.add("hidden");
+    endScreen.classList.add("hidden");
+  }
+
+  function nextLevel() {
+    level++;
+    bricks = makeBricks(level);
+    resetBallAndPaddle();
+  }
+
+  function endGame(won) {
+    state = "over";
+    endTitle.textContent = won ? "YOU WIN!" : "GAME OVER";
+    endTitle.style.color = won ? "#3dff8a" : "#ffe600";
+    endTitle.style.textShadow = "0 0 12px " + (won ? "#3dff8a" : "#ffe600");
+    endStats.innerHTML = "Score: <b>" + score + "</b> &nbsp;&middot;&nbsp; Level: <b>" + level + "</b>";
+    endScreen.classList.remove("hidden");
+  }
+
+  function spawnParticles(x, y, color) {
+    for (let i = 0; i < 12; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = 1 + Math.random() * 4;
+      particles.push({
+        x, y,
+        vx: Math.cos(a) * s,
+        vy: Math.sin(a) * s,
+        life: 1,
+        color
+      });
+    }
+  }
+
+  // ---- Input ----
+  document.addEventListener("keydown", e => {
+    if (e.key === "ArrowLeft") keys.left = true;
+    if (e.key === "ArrowRight") keys.right = true;
+  });
+  document.addEventListener("keyup", e => {
+    if (e.key === "ArrowLeft") keys.left = false;
+    if (e.key === "ArrowRight") keys.right = false;
+  });
+  function pointerMove(clientX) {
+    if (state !== "playing") return;
+    const rect = canvas.getBoundingClientRect();
+    const scale = W / rect.width;
+    let mx = (clientX - rect.left) * scale;
+    paddle.x = mx - paddle.w / 2;
+  }
+  canvas.addEventListener("mousemove", e => pointerMove(e.clientX));
+  canvas.addEventListener("touchmove", e => {
+    e.preventDefault();
+    if (e.touches[0]) pointerMove(e.touches[0].clientX);
+  }, { passive: false });
+  // A drag overrides tilt for that frame's target, so thumb-steering always works as a fallback.
+
+  // ---- Tilt input (iPhone accelerometer / gyro) ----
+  function onOrient(e) {
+    // gamma = left/right tilt when the phone is held upright in portrait
+    if (e.gamma === null || e.gamma === undefined) return;
+    tilt.raw = e.gamma;
+    if (tilt.baseline === null) tilt.baseline = e.gamma; // first reading sets "neutral"
+  }
+
+  function enableTilt() {
+    if (tilt.active) { tilt.baseline = null; return; } // already on -> just recalibrate
+    const DOE = window.DeviceOrientationEvent;
+    if (!DOE) return; // no sensor (most desktops) -> silently fall back to mouse/keys
+    // iOS 13+ requires an explicit permission request, fired from a user tap.
+    if (typeof DOE.requestPermission === "function") {
+      DOE.requestPermission().then(res => {
+        if (res === "granted") {
+          window.addEventListener("deviceorientation", onOrient);
+          tilt.active = true;
+        }
+      }).catch(() => { /* denied -> touch/keys still work */ });
+    } else {
+      window.addEventListener("deviceorientation", onOrient);
+      tilt.active = true;
+    }
+  }
+
+  // Calibrate "neutral" every time a new ball launches, so the hold angle can drift.
+  function calibrateTilt() { tilt.baseline = null; tilt.vel = 0; }
+
+  function beginGame() {
+    enableTilt();      // must run inside the tap that started the game (iOS rule)
+    calibrateTilt();
+    startGame();
+  }
+
+  // Show the right control hint
+  if (isTouch) {
+    document.getElementById("ctrlDesktop").classList.add("hidden");
+    document.getElementById("ctrlMobile").classList.remove("hidden");
+    if (window.DeviceOrientationEvent) document.getElementById("tiltNote").classList.remove("hidden");
+  }
+
+  document.getElementById("startBtn").addEventListener("click", beginGame);
+  document.getElementById("againBtn").addEventListener("click", beginGame);
+
+  // ---- Update ----
+  function update() {
+    if (state !== "playing") return;
+
+    if (keys.left)  paddle.x -= paddle.speed;
+    if (keys.right) paddle.x += paddle.speed;
+
+    // tilt steering (additive with keys; touch-drag sets paddle.x directly elsewhere)
+    if (tilt.active && tilt.baseline !== null) {
+      let delta = tilt.raw - tilt.baseline;                 // degrees from neutral
+      if (Math.abs(delta) < TILT.DEADZONE) delta = 0;
+      delta = Math.max(-TILT.MAX_ANGLE, Math.min(TILT.MAX_ANGLE, delta));
+      const target = delta * TILT.SENSITIVITY;              // desired px/frame
+      tilt.vel += (target - tilt.vel) * TILT.SMOOTH;        // smoothed
+      paddle.x += tilt.vel;
+    }
+
+    paddle.x = Math.max(0, Math.min(W - paddle.w, paddle.x));
+
+    ball.x += ball.vx;
+    ball.y += ball.vy;
+
+    // walls
+    if (ball.x - ball.r < 0) { ball.x = ball.r; ball.vx *= -1; }
+    if (ball.x + ball.r > W) { ball.x = W - ball.r; ball.vx *= -1; }
+    if (ball.y - ball.r < 0) { ball.y = ball.r; ball.vy *= -1; }
+
+    // paddle
+    if (ball.vy > 0 &&
+        ball.y + ball.r >= paddle.y &&
+        ball.y + ball.r <= paddle.y + paddle.h + 12 &&
+        ball.x >= paddle.x && ball.x <= paddle.x + paddle.w) {
+      const hit = (ball.x - (paddle.x + paddle.w / 2)) / (paddle.w / 2); // -1..1
+      const speed = Math.hypot(ball.vx, ball.vy);
+      const angle = hit * (Math.PI / 3); // up to 60deg
+      ball.vx = speed * Math.sin(angle);
+      ball.vy = -Math.abs(speed * Math.cos(angle));
+      ball.y = paddle.y - ball.r;
+    }
+
+    // bricks
+    for (const b of bricks) {
+      if (!b.alive) continue;
+      if (ball.x + ball.r > b.x && ball.x - ball.r < b.x + b.w &&
+          ball.y + ball.r > b.y && ball.y - ball.r < b.y + b.h) {
+        b.alive = false;
+        score += 10;
+        spawnParticles(ball.x, ball.y, b.color);
+        // bounce based on shallower overlap
+        const overlapX = Math.min(ball.x + ball.r - b.x, b.x + b.w - (ball.x - ball.r));
+        const overlapY = Math.min(ball.y + ball.r - b.y, b.y + b.h - (ball.y - ball.r));
+        if (overlapX < overlapY) ball.vx *= -1; else ball.vy *= -1;
+        break;
+      }
+    }
+
+    // level clear
+    if (bricks.every(b => !b.alive)) {
+      if (level >= 5) { endGame(true); return; }
+      nextLevel();
+    }
+
+    // ball lost
+    if (ball.y - ball.r > H) {
+      lives--;
+      if (lives <= 0) { endGame(false); return; }
+      resetBallAndPaddle();
+    }
+
+    // particles
+    for (const p of particles) {
+      p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life -= 0.03;
+    }
+    particles = particles.filter(p => p.life > 0);
+  }
+
+  // ---- Draw ----
+  function drawGrid() {
+    ctx.strokeStyle = "rgba(0,240,255,0.06)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x <= W; x += 32) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 0; y <= H; y += 32) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+  }
+
+  function roundRect(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    drawGrid();
+
+    if (state === "start") return;
+
+    // bricks
+    for (const b of bricks) {
+      if (!b.alive) continue;
+      ctx.fillStyle = b.color;
+      ctx.shadowColor = b.color;
+      ctx.shadowBlur = 12;
+      roundRect(b.x, b.y, b.w, b.h, 5);
+      ctx.fill();
+    }
+    ctx.shadowBlur = 0;
+
+    // particles
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life);
+      ctx.fillStyle = p.color;
+      ctx.fillRect(p.x, p.y, 3, 3);
+    }
+    ctx.globalAlpha = 1;
+
+    // paddle
+    ctx.fillStyle = "#00f0ff";
+    ctx.shadowColor = "#00f0ff";
+    ctx.shadowBlur = 16;
+    roundRect(paddle.x, paddle.y, paddle.w, paddle.h, 7);
+    ctx.fill();
+
+    // ball
+    ctx.fillStyle = "#fff";
+    ctx.shadowColor = "#ff2e88";
+    ctx.shadowBlur = 18;
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    // HUD
+    ctx.fillStyle = "#e8e8ff";
+    ctx.font = "bold 18px 'Trebuchet MS', sans-serif";
+    ctx.textAlign = "left";
+    ctx.fillText("SCORE " + score, 16, 28);
+    ctx.textAlign = "center";
+    ctx.fillText("LEVEL " + level, W / 2, 28);
+    ctx.textAlign = "right";
+    ctx.fillText("● ".repeat(lives).trim(), W - 16, 28);
+  }
+
+  function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+  }
+  loop();
+})();
+</script>
+</body>
+</html>
